@@ -3,7 +3,7 @@
 Food ordering through a web agent (Genie) and an MCP server.
 Built with Node.js, Express, MongoDB and the MCP SDK.
 
-Live URL: `https://your-app.vercel.app`
+Live URL: `https://twiggy-genie-tau-three.vercel.app/`
 
 ## Run locally
 
