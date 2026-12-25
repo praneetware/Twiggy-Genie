@@ -1,0 +1,15 @@
+{
+  "name": "twiggy-genie",
+  "scripts": {
+    "dev": "node --env-file=.env index.js",
+    "eval": "node eval.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "bcryptjs": "^3.0.2",
+    "express": "^5.1.0",
+    "mongodb": "^8.0.0",
+    "mongoose": "^8.9.0",
+    "zod": "^3.25.0"
+  }
+}

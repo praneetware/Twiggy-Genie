@@ -1,0 +1,296 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twiggy Genie</title>
+<style>
+  body { font-family: sans-serif; max-width: 760px; margin: auto; padding: 16px; background: linear-gradient(#fff1e6, #fffaf5) fixed; color: #33201a; }
+  h1 { background: #e8590c; color: white; padding: 16px; border-radius: 12px; }
+  form, #cart, #chat { background: white; padding: 12px; border-radius: 12px; margin-bottom: 12px; }
+  input, select, button { padding: 9px; margin: 4px 0; border: 1px solid #e3c3b0; border-radius: 8px; }
+  button { background: #e8590c; color: white; cursor: pointer; }
+  button:disabled { opacity: .5; }
+  .user, .bot { padding: 8px 12px; border-radius: 12px; margin: 6px 0; white-space: pre-wrap; }
+  .user { background: #ffe3cf; margin-left: 20%; }
+  .bot { background: #eef7ee; margin-right: 20%; }
+  #tools { white-space: pre-wrap; font-size: 13px; }
+  dialog { border: 0; border-radius: 12px; white-space: pre-wrap; }
+</style>
+<h1>Twiggy Genie</h1>
+<form id="login">
+  <input name="email" type="email" placeholder="Email" required>
+  <input name="password" type="password" placeholder="Password (8+)" required>
+  <button value="signup">Sign up</button> <button value="login">Log in</button>
+</form>
+
+<form id="profile">
+  <b>Your profile</b> (used when you sign up, or press Save after logging in)<br>
+  <input name="address" placeholder="Address">
+  <select name="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select>
+  <label>Diet <select name="diet"><option>nonveg</option><option>veg</option><option>jain</option><option>eggetarian</option></select></label>
+  <label>Budget per dish ₹ <input name="budget" type="number" value="500"></label>
+  <div>Allergies: <span id="allergens"></span></div>
+  <button id="save" hidden>Save profile</button> <b id="saved"></b>
+</form>
+
+<div id="app" hidden>
+  <div id="usual"></div>
+  <div id="cart"><b>Your cart</b><div id="items">Cart is empty</div><button id="preview" disabled>Preview order</button></div>
+  <div id="chat"></div>
+  <form id="send"><input id="text" placeholder="Something spicy under 300" size="40" required> <button id="sendButton">Send</button></form>
+  <details id="browse"><summary>Browse restaurants</summary>
+    <form id="filters">
+      <input name="cuisine" placeholder="Cuisine"> <input name="maxPrice" type="number" placeholder="Max ₹">
+      <input name="minRating" type="number" step="0.1" placeholder="Min rating"> <input name="maxEta" type="number" placeholder="Max minutes">
+      <label><input name="veg" type="checkbox" value="true">Veg</label> <button>Search</button>
+    </form>
+    <div id="results"></div>
+  </details>
+  <div id="orders"></div>
+  <details><summary>Tool calls</summary><div id="tools"></div></details>
+</div>
+<dialog id="popup"><p id="popupText"></p><button id="confirm">Confirm order</button> <button id="close">Close</button></dialog>
+
+<script>
+let token = "";
+const messages = [];
+const byId = (id) => document.getElementById(id);
+
+fetch("/api/allergens").then((res) => res.json()).then((list) => {
+  for (const name of list) {
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.name = "allergens";
+    box.value = name;
+    label.append(box, name + " ");
+    byId("allergens").append(label);
+  }
+});
+
+function readProfile() {
+  const form = new FormData(byId("profile"));
+  return { ...Object.fromEntries(form), budget: Number(form.get("budget")), allergens: form.getAll("allergens") };
+}
+
+function showProfile(p) {
+  const form = byId("profile");
+  for (const key of ["address", "city", "diet", "budget"]) form.elements[key].value = p[key] ?? "";
+  form.querySelectorAll("[type=checkbox]").forEach((box) => (box.checked = p.allergens.includes(box.value)));
+  byId("saved").textContent = `Saved: ${p.diet}, allergies: ${p.allergens.join(", ") || "none"}`;
+}
+
+byId("login").onsubmit = async (e) => {
+  e.preventDefault();
+  const account = Object.fromEntries(new FormData(e.target));
+  const action = e.submitter.value;
+  const body = action === "signup" ? { ...account, ...readProfile() } : account;
+  const res = await fetch("/api/" + action, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!data.token) return alert(data.error);
+  token = data.token;
+  byId("login").hidden = true;
+  byId("app").hidden = false;
+  byId("save").hidden = false;
+  showProfile(await api("/api/profile"));
+  showHistory();
+  showCart(await api("/api/cart"));
+};
+
+byId("profile").onsubmit = async (e) => {
+  e.preventDefault();
+  const result = await api("/api/profile", readProfile());
+  if (result.error) return alert(result.error);
+  showProfile(result);
+  showHistory();
+  // Start a fresh chat, so old answers don't confuse Genie
+  messages.length = 0;
+  byId("chat").textContent = "";
+  showCart(await api("/api/cart"));
+};
+
+// Calls our API with the login token
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    body: body && JSON.stringify(body),
+  });
+  return res.json();
+}
+
+function addBubble(who, text) {
+  const div = document.createElement("div");
+  div.className = who;
+  div.textContent = text;
+  byId("chat").append(div);
+}
+
+function showCart(cart) {
+  byId("items").textContent = cart.items.length ? "" : "Cart is empty";
+  for (const item of cart.items) {
+    const row = document.createElement("div");
+    row.textContent = `${item.qty} x ${item.name} - ₹${item.price * item.qty} `;
+    const remove = document.createElement("button");
+    remove.textContent = "Remove";
+    remove.onclick = async () => showCart(await api("/api/cart", { dishId: item.dishId, quantity: 0 }));
+    row.append(remove);
+    byId("items").append(row);
+  }
+  if (cart.items.length) byId("items").append("Total: ₹" + cart.total);
+  byId("preview").disabled = !cart.items.length;
+}
+
+function addButton(parent, text, onclick) {
+  const button = document.createElement("button");
+  button.textContent = text;
+  button.onclick = onclick;
+  parent.append(" ", button);
+}
+
+function showDishes(box, dishes) {
+  for (const d of dishes) {
+    const row = document.createElement("div");
+    row.textContent = `${d.name} - ₹${d.price}, ${d.eta} min`;
+    addButton(row, "Add", async () => {
+      const inCart = (await api("/api/cart")).items.find((i) => i.dishId === d.dishId);
+      const cart = await api("/api/cart", { dishId: d.dishId, quantity: (inCart?.qty || 0) + 1 });
+      cart.error ? alert(cart.error) : showCart(cart);
+    });
+    box.append(row);
+  }
+}
+
+byId("filters").onsubmit = async (e) => {
+  e.preventDefault();
+  const data = await api("/api/restaurants?" + new URLSearchParams(new FormData(e.target)));
+  byId("results").textContent = data.restaurants.length ? data.note || "" : "Nothing matches these filters.";
+  for (const r of data.restaurants) {
+    const box = document.createElement("div");
+    const title = document.createElement("h4");
+    title.textContent = `${r.name} (${r.rating}★)`;
+    addButton(title, "Full menu", async () => {
+      box.replaceChildren(title);
+      showDishes(box, (await api(`/api/restaurants/${r.restaurantId}/menu`)).dishes);
+    });
+    box.append(title);
+    showDishes(box, r.dishes);
+    byId("results").append(box);
+  }
+};
+
+// Live order tracking: check every 10 seconds and post changes in the chat
+const lastStatus = {};
+async function showOrders() {
+  if (!token) return;
+  const orders = await api("/api/orders");
+  byId("orders").textContent = "";
+  for (const o of orders) {
+    const row = document.createElement("div");
+    row.textContent = `Order ₹${o.total}: ${o.status.replaceAll("_", " ")}`;
+    if (["PLACED", "ACCEPTED"].includes(o.status)) {
+      addButton(row, "Cancel", async () => {
+        await fetch("/api/orders/" + o.orderId, { method: "DELETE", headers: { Authorization: "Bearer " + token } });
+        showOrders();
+      });
+    }
+    byId("orders").append(row);
+    if (lastStatus[o.orderId] && lastStatus[o.orderId] !== o.status) addBubble("bot", `Your ₹${o.total} order is now ${o.status.replaceAll("_", " ")}`);
+    lastStatus[o.orderId] = o.status;
+  }
+}
+setInterval(showOrders, 10000);
+
+async function showHistory() {
+  const data = await api("/api/history");
+  const box = byId("usual");
+  const likes = data.likes.length ? `. You like: ${data.likes.join(", ")}` : "";
+  box.textContent = `Remembered allergies: ${data.allergens.join(", ") || "none"}${likes}`;
+  for (const dish of data.favourites) {
+    const heading = document.createElement("div");
+    heading.textContent = `Your usual from ${dish.restaurant} (ordered ${dish.times} time${dish.times > 1 ? "s" : ""}):`;
+    box.append(heading);
+    showDishes(box, [dish]);
+  }
+}
+
+function popup(text, canConfirm) {
+  byId("popupText").textContent = text;
+  byId("confirm").hidden = !canConfirm;
+  if (!byId("popup").open) byId("popup").showModal();
+}
+
+let preview;
+let askedTwice = false;
+
+byId("preview").onclick = async () => {
+  preview = await api("/api/orders/preview", {});
+  askedTwice = false;
+  if (preview.error) return popup(preview.error);
+  const lines = preview.items.map((i) => `${i.qty} x ${i.name} - ₹${i.price * i.qty}`);
+  popup(lines.join("\n") + "\nTotal: ₹" + preview.total, true);
+};
+
+byId("confirm").onclick = async () => {
+  if (preview.above2000 && !askedTwice) {
+    askedTwice = true;
+    return popup(`This order is ₹${preview.total}, above ₹2000. Press Confirm order again.`, true);
+  }
+  byId("confirm").hidden = true;
+  const order = await api("/api/orders", { confirmationId: preview.confirmationId, confirmHighValue: askedTwice });
+  popup(order.error || "Order confirmed!\nOrder id: " + order.orderId);
+  showHistory();
+  showCart(await api("/api/cart"));
+};
+byId("close").onclick = () => byId("popup").close();
+
+function show(event) {
+  const waiting = byId("thinking");
+  if (event.tool && waiting) waiting.textContent = "⏳ Genie is working: " + event.tool.replaceAll("_", " ") + "…";
+  if (event.text) waiting?.remove();
+  if (event.text) {
+    messages.push({ role: "assistant", content: event.text });
+    addBubble("bot", event.text);
+  }
+  if (event.remembered) {
+    addBubble("bot", "Saved for next time: " + event.remembered.join(", "));
+    api("/api/profile").then(showProfile);
+    showHistory();
+  }
+  if (event.order) showHistory();
+  if (event.order) popup("Order confirmed!\nOrder id: " + event.order.orderId);
+  if (event.tool) byId("tools").textContent += `${event.tool} ${JSON.stringify(event.args)} ${event.result.error || ""}\n`;
+  if (event.cart?.items) showCart(event.cart);
+}
+
+byId("send").onsubmit = async (e) => {
+  e.preventDefault();
+  const content = byId("text").value;
+  byId("text").value = "";
+  messages.push({ role: "user", content });
+  addBubble("user", content);
+  byId("sendButton").disabled = true;
+  addBubble("bot", "⏳ Genie is thinking…");
+  byId("chat").lastChild.id = "thinking";
+
+  const res = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    body: JSON.stringify({ messages }),
+  });
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (buffer + value).split("\n");
+    buffer = lines.pop();
+    lines.forEach((line) => show(JSON.parse(line)));
+  }
+  showCart(await api("/api/cart"));
+  byId("sendButton").disabled = false;
+  byId("thinking")?.remove();
+  showOrders();
+};
+</script>
