@@ -1,3 +1,5 @@
+const path = require("path");
+
 const express = require("express");
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
@@ -10,6 +12,10 @@ const chat = require("./agent");
 const app = express();
 app.use(express.json());
 app.use(express.static("public"));
+
+app.get("/", (req, res) => {
+  res.sendFile(path.join(__dirname, "public", "index.html"));
+});
 app.use(async (req, res, next) => {
   await connect();
   next();
